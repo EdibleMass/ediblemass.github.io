@@ -1,0 +1,43 @@
+# XcodeGen manifest. `cd app && xcodegen generate` produces
+# HiddenCameraSweep.xcodeproj.
+#
+# The project file is generated rather than committed on purpose: a
+# hand-written .pbxproj that has never been opened by Xcode is far more likely
+# to be subtly broken than a twenty-line manifest, and this one is readable.
+# If you would rather not install XcodeGen, see README.md for the manual
+# "New App target, drag the folders in" route — it takes about two minutes.
+
+name: HiddenCameraSweep
+
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+packages:
+  SweepCore:
+    path: SweepCore
+
+targets:
+  HiddenCameraSweep:
+    type: application
+    platform: iOS
+    sources:
+      - path: HiddenCameraSweep
+        excludes:
+          - "Resources/Info.plist"
+    dependencies:
+      - package: SweepCore
+        product: SweepCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.hiddencamerasweep
+        INFOPLIST_FILE: HiddenCameraSweep/Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        # The detection loop walks pixel buffers frame by frame. A debug build
+        # runs it with bounds checking and no inlining and will drop frames on
+        # device; profile and field-test in release.
+        SWIFT_OPTIMIZATION_LEVEL: "-O"
