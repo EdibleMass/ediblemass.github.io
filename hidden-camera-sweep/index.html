@@ -1,0 +1,783 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Hidden Camera Sweep — a design study for iOS</title>
+<meta name="description" content="What an honest hidden-camera detector for iPhone actually looks like: six physical signal channels, the iOS limits each one runs into, how to fuse them without overclaiming, and the cameras it will never find.">
+<meta property="og:title" content="Hidden Camera Sweep">
+<meta property="og:description" content="A design study for an iPhone hidden-camera detector: six signal channels, the iOS walls each hits, evidence fusion, and what it can never find.">
+<meta property="og:type" content="article">
+
+<script>
+/* Applied before first paint so the page never flashes the wrong theme. */
+(function () {
+  try {
+    var t = localStorage.getItem("hcs-theme");
+    if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+  } catch (e) { /* private mode, blocked storage — fall through to system theme */ }
+})();
+</script>
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..125,400..700&family=IBM+Plex+Mono:wght@400;500;600&family=Newsreader:opsz,wght@6..72,400..600&display=swap">
+
+<style>
+:root{
+  --bg:#F1EFF3;
+  --surface:#FBFAFC;
+  --surface-2:#F5F2F7;
+  --code-bg:#F3EFF6;
+  --ink:#1A141F;
+  --ink-2:#3C3345;
+  --muted:#6B6076;
+  --rule:#DCD5E2;
+  --rule-soft:#E7E2EC;
+  --signal:#AF1C61;
+  --signal-soft:rgba(175,28,97,.09);
+  --ok:#0D6A53;
+  --ok-soft:rgba(13,106,83,.10);
+  --warn:#845C0D;
+  --warn-soft:rgba(132,92,13,.12);
+  --stop:#9A2A2A;
+  --stop-soft:rgba(154,42,42,.10);
+
+  --display:"Archivo","Helvetica Neue",Arial,sans-serif;
+  --body:"Newsreader",Georgia,"Times New Roman",serif;
+  --mono:"IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,monospace;
+
+  --wrap:790px;
+  --measure:68ch;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#131019;
+    --surface:#1B1723;
+    --surface-2:#221C2C;
+    --code-bg:#1F1926;
+    --ink:#EFEAF3;
+    --ink-2:#CCC4D6;
+    --muted:#9B90A7;
+    --rule:#332C3E;
+    --rule-soft:#2A2434;
+    --signal:#FF74B0;
+    --signal-soft:rgba(255,116,176,.13);
+    --ok:#4FCFA6;
+    --ok-soft:rgba(79,207,166,.13);
+    --warn:#E5B462;
+    --warn-soft:rgba(229,180,98,.13);
+    --stop:#F2867F;
+    --stop-soft:rgba(242,134,127,.13);
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#131019;
+  --surface:#1B1723;
+  --surface-2:#221C2C;
+  --code-bg:#1F1926;
+  --ink:#EFEAF3;
+  --ink-2:#CCC4D6;
+  --muted:#9B90A7;
+  --rule:#332C3E;
+  --rule-soft:#2A2434;
+  --signal:#FF74B0;
+  --signal-soft:rgba(255,116,176,.13);
+  --ok:#4FCFA6;
+  --ok-soft:rgba(79,207,166,.13);
+  --warn:#E5B462;
+  --warn-soft:rgba(229,180,98,.13);
+  --stop:#F2867F;
+  --stop-soft:rgba(242,134,127,.13);
+}
+
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0;
+  background:var(--bg);
+  color:var(--ink);
+  font-family:var(--body);
+  font-size:17px;
+  line-height:1.62;
+  -webkit-font-smoothing:antialiased;
+}
+img{max-width:100%}
+.wrap{max-width:var(--wrap);margin-inline:auto;padding:0 clamp(20px,5vw,40px) 96px}
+
+.skip{
+  position:absolute;left:-9999px;top:0;
+  font-family:var(--mono);font-size:12px;
+  background:var(--surface);color:var(--ink);
+  padding:10px 14px;border:1px solid var(--signal);border-radius:4px;z-index:10;
+}
+.skip:focus{left:12px;top:12px}
+
+/* ---------- masthead ---------- */
+.masthead{
+  border-bottom:1px solid var(--rule);
+  padding:clamp(40px,8vw,72px) 0 28px;
+  display:flex;flex-direction:column;gap:20px;
+}
+.toprow{display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.eyebrow{
+  font-family:var(--mono);font-size:11.5px;font-weight:500;
+  letter-spacing:.14em;text-transform:uppercase;color:var(--signal);
+  display:flex;flex-wrap:wrap;gap:10px;align-items:center;
+}
+.eyebrow span::after{content:" /";color:var(--muted);opacity:.6}
+.eyebrow span:last-child::after{content:""}
+#theme{
+  flex:none;
+  font-family:var(--mono);font-size:11px;font-weight:500;letter-spacing:.08em;
+  text-transform:uppercase;color:var(--muted);
+  background:var(--surface);border:1px solid var(--rule);border-radius:999px;
+  padding:5px 12px;cursor:pointer;
+}
+#theme:hover{color:var(--signal);border-color:var(--signal)}
+h1{
+  font-family:var(--display);font-weight:700;font-stretch:112%;
+  font-size:clamp(38px,7.5vw,60px);line-height:1.02;letter-spacing:-.022em;
+  margin:0;text-wrap:balance;
+}
+.standfirst{
+  font-size:clamp(18px,2.4vw,21px);line-height:1.5;color:var(--ink-2);
+  max-width:60ch;margin:0;
+}
+.meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+
+/* ---------- type ---------- */
+h2{
+  font-family:var(--display);font-weight:600;font-stretch:108%;
+  font-size:clamp(25px,3.6vw,31px);line-height:1.14;letter-spacing:-.015em;
+  margin:0;text-wrap:balance;
+}
+h3{
+  font-family:var(--display);font-weight:600;font-stretch:104%;
+  font-size:19px;line-height:1.25;letter-spacing:-.008em;margin:0;
+}
+h4{
+  font-family:var(--mono);font-weight:600;font-size:12px;
+  letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin:0;
+}
+p{margin:0;max-width:var(--measure)}
+a{color:var(--ink);text-decoration:underline;text-decoration-color:var(--signal);text-underline-offset:3px;text-decoration-thickness:1.5px}
+a:hover{color:var(--signal)}
+:focus-visible{outline:2px solid var(--signal);outline-offset:3px;border-radius:2px}
+strong{font-weight:600;color:var(--ink)}
+code{font-family:var(--mono);font-size:.855em;background:var(--code-bg);padding:.12em .34em;border-radius:3px;border:1px solid var(--rule-soft)}
+
+section{padding-top:clamp(48px,7vw,72px);display:flex;flex-direction:column;gap:22px;scroll-margin-top:24px}
+.sechead{display:flex;flex-direction:column;gap:8px;border-top:2px solid var(--ink);padding-top:14px}
+.secnum{font-family:var(--mono);font-size:11.5px;font-weight:600;letter-spacing:.14em;color:var(--signal)}
+.prose{display:flex;flex-direction:column;gap:16px}
+ul,ol{margin:0;padding-left:1.25em;display:flex;flex-direction:column;gap:9px;max-width:var(--measure)}
+li::marker{color:var(--muted)}
+
+/* ---------- chips ---------- */
+.chip{
+  display:inline-flex;align-items:center;gap:6px;
+  font-family:var(--mono);font-size:11px;font-weight:500;letter-spacing:.06em;
+  text-transform:uppercase;padding:3px 9px;border-radius:999px;
+  border:1px solid var(--rule);background:var(--surface-2);color:var(--muted);
+  white-space:nowrap;
+}
+.chip-ok{color:var(--ok);background:var(--ok-soft);border-color:transparent}
+.chip-warn{color:var(--warn);background:var(--warn-soft);border-color:transparent}
+.chip-stop{color:var(--stop);background:var(--stop-soft);border-color:transparent}
+.chip-sig{color:var(--signal);background:var(--signal-soft);border-color:transparent}
+
+/* ---------- contents ---------- */
+.toc{
+  background:var(--surface);border:1px solid var(--rule);border-radius:6px;
+  padding:20px 22px;display:grid;gap:10px 28px;
+  grid-template-columns:repeat(auto-fit,minmax(210px,1fr));
+  margin-top:clamp(48px,7vw,72px);
+}
+.toc a{font-family:var(--mono);font-size:12.5px;text-decoration:none;display:flex;gap:10px;color:var(--ink-2)}
+.toc a:hover{color:var(--signal)}
+.toc a b{color:var(--signal);font-weight:600}
+
+/* ---------- archetype grid ---------- */
+.arch{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.arch div{
+  background:var(--surface);border:1px solid var(--rule);border-radius:6px;
+  padding:16px 18px;display:flex;flex-direction:column;gap:8px;
+}
+.arch p{font-size:15px;line-height:1.5;color:var(--ink-2);max-width:none}
+.arch h3{font-size:16.5px}
+
+/* ---------- table ---------- */
+.scroller{overflow-x:auto;border:1px solid var(--rule);border-radius:6px;background:var(--surface)}
+table{border-collapse:collapse;width:100%;min-width:640px;font-family:var(--display);font-size:14.5px}
+th{
+  font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.09em;
+  text-transform:uppercase;color:var(--muted);text-align:left;
+  padding:12px 14px;border-bottom:1px solid var(--rule);white-space:nowrap;
+}
+td{padding:12px 14px;border-bottom:1px solid var(--rule-soft);vertical-align:top;color:var(--ink-2)}
+tbody tr:last-child td{border-bottom:0}
+td.id{font-family:var(--mono);font-size:12.5px;font-weight:600;color:var(--signal);white-space:nowrap}
+
+/* ---------- channel cards ---------- */
+.chan{
+  background:var(--surface);border:1px solid var(--rule);border-radius:6px;
+  border-left:3px solid var(--edge,var(--muted));
+  padding:22px clamp(18px,3.5vw,26px);
+  display:flex;flex-direction:column;gap:16px;
+}
+.chan[data-tier="core"]{--edge:var(--signal)}
+.chan[data-tier="good"]{--edge:var(--ok)}
+.chan[data-tier="weak"]{--edge:var(--warn)}
+.chanhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 12px}
+.cid{font-family:var(--mono);font-size:12px;font-weight:600;letter-spacing:.1em;color:var(--edge,var(--muted))}
+.chanhead h3{flex:1 1 220px}
+.chan p{font-size:15.5px;line-height:1.56;color:var(--ink-2)}
+.chan ul{font-size:15.5px;line-height:1.56;color:var(--ink-2)}
+.block{display:flex;flex-direction:column;gap:9px}
+.note{
+  border-left:2px solid var(--signal);padding:2px 0 2px 14px;
+  font-size:15px;line-height:1.55;color:var(--ink-2);max-width:var(--measure);
+}
+.note b{font-family:var(--mono);font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:var(--signal);display:block;margin-bottom:2px}
+
+/* ---------- code ---------- */
+pre{
+  margin:0;background:var(--code-bg);border:1px solid var(--rule);border-radius:5px;
+  padding:14px 16px;overflow-x:auto;
+}
+pre code{background:none;border:0;padding:0;font-size:12.5px;line-height:1.65;color:var(--ink-2);white-space:pre}
+.c{color:var(--muted);font-style:italic}
+
+/* ---------- figure ---------- */
+figure{margin:0;display:flex;flex-direction:column;gap:10px}
+figure svg{width:100%;height:auto;display:block;background:var(--surface-2);border:1px solid var(--rule);border-radius:5px}
+figcaption{font-family:var(--mono);font-size:11.5px;line-height:1.6;color:var(--muted);max-width:var(--measure)}
+.svg-label{font-family:"IBM Plex Mono",monospace;font-size:12px;font-weight:500}
+
+/* ---------- steps ---------- */
+.steps{list-style:none;padding:0;display:flex;flex-direction:column;gap:0;max-width:none}
+.steps li{display:grid;grid-template-columns:44px 1fr;gap:0 16px;padding:16px 0;border-top:1px solid var(--rule-soft)}
+.steps li:first-child{border-top:1px solid var(--rule)}
+.steps .n{font-family:var(--mono);font-size:12px;font-weight:600;color:var(--signal);padding-top:3px}
+.steps .b{display:flex;flex-direction:column;gap:6px}
+.steps .b p{font-size:15.5px;line-height:1.55;color:var(--ink-2)}
+
+/* ---------- never list ---------- */
+.never{display:flex;flex-direction:column;gap:0;max-width:none;list-style:none;padding:0}
+.never li{display:grid;grid-template-columns:1fr;gap:4px;padding:14px 0;border-bottom:1px solid var(--rule-soft)}
+.never li:first-child{border-top:1px solid var(--rule)}
+.never b{font-family:var(--display);font-weight:600;font-size:15.5px;color:var(--ink)}
+.never span{font-size:15px;line-height:1.55;color:var(--muted)}
+
+/* ---------- refs ---------- */
+.refs{list-style:none;padding:0;display:flex;flex-direction:column;gap:12px;max-width:none}
+.refs li{font-size:14.5px;line-height:1.5;color:var(--muted);padding-left:18px;position:relative}
+.refs li::before{content:"→";position:absolute;left:0;color:var(--signal);font-family:var(--mono);font-size:12px}
+
+footer{
+  margin-top:clamp(56px,8vw,88px);padding-top:20px;border-top:1px solid var(--rule);
+  font-family:var(--mono);font-size:11.5px;line-height:1.7;color:var(--muted);
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+@media print{
+  #theme,.toc,.skip{display:none}
+  body{background:#fff;color:#000;font-size:11pt}
+  .chan,.arch div,.scroller,.toc{break-inside:avoid}
+}
+</style>
+</head>
+<body>
+
+<a class="skip" href="#hunting">Skip to contents</a>
+
+<div class="wrap">
+
+<header class="masthead">
+  <div class="toprow">
+    <div class="eyebrow"><span>Counter-surveillance</span><span>iOS 17+</span><span>Design study</span></div>
+    <button id="theme" type="button" aria-label="Change colour theme">Auto</button>
+  </div>
+  <h1>Hidden Camera Sweep</h1>
+  <p class="standfirst">What an honest hidden-camera detector for iPhone actually looks like: six physical signal channels, the iOS walls each one runs into, how to fuse them without lying to the user, and the cameras it will never find.</p>
+  <div class="meta">
+    <span class="chip chip-sig">Swift · AVFoundation · ARKit</span>
+    <span class="chip">Network.framework</span>
+    <span class="chip">On-device only</span>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <a href="#hunting"><b>01</b> What you're hunting</a>
+  <a href="#matrix"><b>02</b> Channels at a glance</a>
+  <a href="#optical"><b>03</b> Optical channels</a>
+  <a href="#network"><b>04</b> Network channels</a>
+  <a href="#field"><b>05</b> Radio &amp; field channels</a>
+  <a href="#fusion"><b>06</b> Fusion and confidence</a>
+  <a href="#sweep"><b>07</b> The sweep</a>
+  <a href="#arch"><b>08</b> Architecture &amp; privacy</a>
+  <a href="#never"><b>09</b> What it will never find</a>
+  <a href="#order"><b>10</b> Build order</a>
+</nav>
+
+<main>
+
+<section id="hunting">
+  <div class="sechead">
+    <div class="secnum">01</div>
+    <h2>What you're hunting</h2>
+  </div>
+  <div class="prose">
+    <p>Every design decision downstream depends on which of these four devices is in the room, because no single channel sees more than two of them. A detector that doesn't model this ends up telling users "no cameras found" when it was structurally incapable of seeing the one that was there.</p>
+  </div>
+  <div class="arch">
+    <div>
+      <h3>A · Wi-Fi camera, your network</h3>
+      <span class="chip chip-ok">Network + optical</span>
+      <p>The common consumer spy cam — a "USB charger," a clock radio, a nanny cam joined to the same LAN you're on. The easiest target and the one most people actually face.</p>
+    </div>
+    <div>
+      <h3>B · Wi-Fi camera, another network</h3>
+      <span class="chip chip-warn">Optical only</span>
+      <p>On the hotel's own VLAN, on a neighbour's AP, or running its own hidden hotspot. Your subnet scan is blind to it. iOS can't scan for nearby APs, so you're down to optics.</p>
+    </div>
+    <div>
+      <h3>C · Offline recorder</h3>
+      <span class="chip chip-warn">Optical only</span>
+      <p>Records to a microSD card, no radio at all. Nothing on the network, nothing on Bluetooth. Only the lens gives it away.</p>
+    </div>
+    <div>
+      <h3>D · Dormant or motion-triggered</h3>
+      <span class="chip chip-stop">Optical, if the lens is exposed</span>
+      <p>Asleep until it sees movement, or simply powered down. Emits nothing while you sweep. The retroreflection channel is the only one that doesn't care whether the device is awake.</p>
+    </div>
+  </div>
+  <div class="prose">
+    <p>There's a fifth category worth naming in the UI: <strong>legitimate cameras</strong>. Smart TVs, video doorbells, laptops, a HomeKit cam you installed yourself. A good detector spends as much effort clearing these as flagging the rest — an app that shouts about your own Nest is an app people uninstall.</p>
+  </div>
+</section>
+
+<section id="matrix">
+  <div class="sechead">
+    <div class="secnum">02</div>
+    <h2>Channels at a glance</h2>
+  </div>
+  <div class="prose">
+    <p>Six channels, ranked by how much weight they can carry on iPhone specifically. The feasibility column is about Apple's platform limits, not physics — several of these are strong techniques that iOS partially closes off.</p>
+  </div>
+  <div class="scroller">
+    <table>
+      <thead>
+        <tr><th>Channel</th><th>What it detects</th><th>Finds archetype</th><th>iOS feasibility</th><th>False alarms</th></tr>
+      </thead>
+      <tbody>
+        <tr><td class="id">OPT-1</td><td>Torch-strobed lens retroreflection</td><td>A B C D</td><td><span class="chip chip-ok">Full</span></td><td>Medium — controllable</td></tr>
+        <tr><td class="id">OPT-2</td><td>Infrared night-vision emission</td><td>A B C</td><td><span class="chip chip-warn">Partial</span></td><td>Low, but low yield</td></tr>
+        <tr><td class="id">NET-1</td><td>Passive Bonjour / service discovery</td><td>A</td><td><span class="chip chip-warn">Entitlement-gated</span></td><td>Very low</td></tr>
+        <tr><td class="id">NET-2</td><td>Active subnet probe + fingerprint</td><td>A</td><td><span class="chip chip-ok">Full</span></td><td>Low</td></tr>
+        <tr><td class="id">RF-1</td><td>BLE advertisement proximity</td><td>A B</td><td><span class="chip chip-ok">Full</span></td><td>High</td></tr>
+        <tr><td class="id">MAG-1</td><td>Magnetic anomaly (ferrous mass)</td><td>A B C D</td><td><span class="chip chip-ok">Full</span></td><td><span class="chip chip-stop">Very high</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="note">
+    <b>Design consequence</b>
+    OPT-1 is the only channel that reaches all four archetypes and works on a device that is powered off. It should be the product. Everything else is corroboration.
+  </div>
+</section>
+
+<section id="optical">
+  <div class="sechead">
+    <div class="secnum">03</div>
+    <h2>Optical channels</h2>
+  </div>
+
+  <article class="chan" data-tier="core">
+    <div class="chanhead">
+      <span class="cid">OPT-1</span>
+      <h3>Torch-strobed lens retroreflection</h3>
+      <span class="chip chip-sig">Primary</span>
+    </div>
+
+    <div class="block">
+      <h4>The physics</h4>
+      <p>A camera is a cat's-eye retroreflector. Light entering the lens is focused onto the image sensor, partially reflects off it, and is re-collimated back out along the path it came in. So a lens throws light back <em>toward the source</em> across a wide range of viewing angles. An ordinary shiny object — a screw head, a glass frame, a polished hinge — reflects specularly: it flares only when your eye happens to sit at the exact mirror angle, and it's gone a degree or two later.</p>
+      <p>That angular difference, not brightness, is the discriminator. Any design that just hunts for "bright dots" will drown in screws.</p>
+    </div>
+
+    <figure>
+      <svg viewBox="0 0 720 250" role="img" aria-label="Diagram: a phone's torch illuminates a wall; a hidden camera lens returns light back along the incoming path in a narrow cone toward the phone, while a screw head reflects the light away at the mirror angle.">
+        <line x1="620" y1="24" x2="620" y2="228" stroke="var(--rule)" stroke-width="2"/>
+        <line x1="620" y1="24" x2="640" y2="14" stroke="var(--rule)" stroke-width="1"/>
+        <line x1="620" y1="126" x2="640" y2="116" stroke="var(--rule)" stroke-width="1"/>
+        <line x1="620" y1="228" x2="640" y2="218" stroke="var(--rule)" stroke-width="1"/>
+
+        <path d="M 618 96 L 128 78 L 128 122 Z" fill="var(--signal-soft)" stroke="none"/>
+
+        <path d="M 122 128 L 618 96" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="5 4"/>
+        <path d="M 122 128 L 618 196" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="5 4"/>
+
+        <path d="M 618 96 L 122 112" stroke="var(--signal)" stroke-width="2"/>
+        <path d="M 140 111 L 122 112 L 140 118" fill="none" stroke="var(--signal)" stroke-width="2"/>
+
+        <path d="M 618 196 L 300 30" stroke="var(--muted)" stroke-width="2"/>
+        <path d="M 316 46 L 300 30 L 322 32" fill="none" stroke="var(--muted)" stroke-width="2"/>
+
+        <rect x="52" y="72" width="66" height="106" rx="10" fill="var(--surface)" stroke="var(--ink-2)" stroke-width="1.6"/>
+        <circle cx="112" cy="112" r="8" fill="none" stroke="var(--signal)" stroke-width="2.2"/>
+        <circle cx="112" cy="112" r="3" fill="var(--signal)"/>
+        <circle cx="112" cy="128" r="5" fill="var(--warn)"/>
+
+        <circle cx="618" cy="96" r="10" fill="var(--surface)" stroke="var(--signal)" stroke-width="2.2"/>
+        <circle cx="618" cy="96" r="4" fill="var(--signal)"/>
+
+        <circle cx="618" cy="196" r="6" fill="var(--muted)"/>
+
+        <text class="svg-label" x="52" y="200" fill="var(--muted)">iPhone</text>
+        <text class="svg-label" x="52" y="216" fill="var(--warn)">torch · ~10 mm off-axis</text>
+        <text class="svg-label" x="600" y="40" fill="var(--signal)" text-anchor="end">hidden lens</text>
+        <text class="svg-label" x="600" y="56" fill="var(--muted)" text-anchor="end">returns along the incoming path</text>
+        <text class="svg-label" x="596" y="222" fill="var(--muted)" text-anchor="end">screw head · mirrors away from you</text>
+      </svg>
+      <figcaption>The torch sits about 10 mm from the wide lens. At 3 m that's a 0.2° offset — well inside a lens's return cone. At 30 cm it's 2°, where the return starts to fall off. Coach the user to sweep from 1–4 m.</figcaption>
+    </figure>
+
+    <div class="block">
+      <h4>Capture loop</h4>
+      <ul>
+        <li><strong>Strobe differencing is the whole trick.</strong> Toggle the torch on and off during capture and compute <code>D = I_on − I_off</code>. Ambient bright things — lamps, windows, a TV, sunlight on chrome — appear in both frames and cancel. Only what <em>your</em> light brought back survives. This one step removes the majority of false positives that plague single-frame glint apps.</li>
+        <li><strong>Don't trust the torch to be where you told it.</strong> <code>setTorchModeOn(level:)</code> takes effect asynchronously and the LED ramps. Classify each frame by measuring its own mean luminance rather than by assuming the command landed, and drop transition frames.</li>
+        <li><strong>Lock the camera down.</strong> Fixed low ISO and short exposure via <code>setExposureModeCustom</code>, locked white balance, locked focus at the sweep distance. Auto-exposure will otherwise chase the torch and flatten your difference image to noise.</li>
+        <li><strong>Two lenses, two stages.</strong> Sweep on the ultra-wide for coverage, then confirm a candidate on the wide or telephoto, where the same lens subtends more pixels and the core/halo profile is measurable.</li>
+      </ul>
+    </div>
+
+    <div class="block">
+      <h4>Scoring a candidate</h4>
+      <pre><code><span class="c">// Per blob in the difference image D:</span>
+area           <span class="c">// small — a few px to a few dozen</span>
+circularity    <span class="c">// 4πA / P²  → lenses are round</span>
+coreRatio      <span class="c">// peak / mean(annulus) — retro = hard core, steep falloff</span>
+angularSpan    <span class="c">// degrees of viewing angle over which it stayed lit</span>
+depthMeters    <span class="c">// ARKit sceneDepth at the blob centroid (Pro devices)</span>
+returnNorm     <span class="c">// peak × depth²  → distance-invariant reflectance</span>
+physicalMM     <span class="c">// apparent size × depth → is this lens-sized?</span></code></pre>
+      <p><code>angularSpan</code> carries most of the signal. Track blobs across the sweep using ARKit camera pose, and record over how many degrees of incidence each one persisted. A screw flares across roughly one to two degrees. A lens keeps returning across tens of degrees. Everything else — area, circularity, size — is there to reject the obvious.</p>
+    </div>
+
+    <div class="note">
+      <b>Depth as corroboration</b>
+      On LiDAR devices, a strong retroreflector often produces a nonsensical depth reading or a confidence dropout at exactly the pixel that glinted. That disagreement between the optical and depth channels is itself evidence — and it's the same underlying effect the LAPD system exploited on Android ToF sensors, adapted to what ARKit actually hands you.
+    </div>
+
+    <div class="block">
+      <h4>What still fools it</h4>
+      <p>Retroreflective safety tape, bicycle reflectors, some fabric trim, the eyes of a pet, and glass beads in certain paints and road signs. All of these are genuine retroreflectors — physics doesn't distinguish them from a lens. Size, circularity, and depth-normalised diameter cut most of it; the rest is a human looking at the thumbnail.</p>
+    </div>
+  </article>
+
+  <article class="chan" data-tier="weak">
+    <div class="chanhead">
+      <span class="cid">OPT-2</span>
+      <h3>Infrared night-vision emission</h3>
+      <span class="chip chip-warn">Assistive only</span>
+    </div>
+    <div class="block">
+      <p>Cameras with night vision ring their lens with IR LEDs, usually 850 nm or 940 nm. The 850 nm parts have a faint visible red glow and photograph as a dim magenta blob; 940 nm parts are effectively invisible. Both iPhone rear cameras carry strong IR-cut filters, so what leaks through is weak and short-range.</p>
+      <p>The TrueDepth module has a real infrared camera and a flood illuminator, but Apple does not expose the raw IR frame through any public API — you get a depth map and a coarse confidence map, not the image. That closes off the obvious workaround.</p>
+    </div>
+    <div class="note">
+      <b>Ship it honestly</b>
+      Offer this as a "dark-room IR check," state in the UI that it only reaches 850 nm emitters at close range, and never let a null result contribute to a "clear" verdict. The temptation to market an IR mode the hardware can't really support is exactly how this product category lost its credibility.
+    </div>
+    <div class="block">
+      <h4>The hardware escape hatch</h4>
+      <p>The biggest single capability jump here isn't software. A clip-on accessory with a ring of 850 nm LEDs mounted coaxially with the lens, plus a visible-cut / IR-pass filter over it, turns the phone into a proper IR retroreflection viewer — brighter illumination, tighter coaxial alignment than the built-in torch, and no iOS API involvement at all if the accessory carries its own battery. Worth designing toward even if v1 ships software-only.</p>
+    </div>
+  </article>
+</section>
+
+<section id="network">
+  <div class="sechead">
+    <div class="secnum">04</div>
+    <h2>Network channels</h2>
+  </div>
+  <div class="prose">
+    <p>These only see archetype A — a camera on the subnet you're joined to. That's a real and common case, and network evidence is far more specific than optical evidence when you get it. It's also where iOS is most restrictive.</p>
+  </div>
+
+  <article class="chan" data-tier="good">
+    <div class="chanhead">
+      <span class="cid">NET-1</span>
+      <h3>Passive service discovery</h3>
+      <span class="chip">Bonjour · SSDP</span>
+    </div>
+    <div class="block">
+      <p><code>NWBrowser</code> over Bonjour, listening for the service types cameras and NVRs advertise: <code>_rtsp._tcp</code>, <code>_onvif._tcp</code>, <code>_http._tcp</code>, <code>_hap._tcp</code>, vendor types like <code>_axis-video._tcp</code>. No packets aimed at anyone's device, no consent problem.</p>
+      <p>Two platform walls:</p>
+      <ul>
+        <li>Since iOS 14 you must declare <code>NSLocalNetworkUsageDescription</code> and enumerate <em>every</em> service type you intend to browse in <code>NSBonjourServices</code>. You cannot discover a type you didn't ship. The fingerprint list becomes a shipped asset that needs updating.</li>
+        <li>SSDP/UPnP discovery means sending UDP multicast, which requires the restricted <code>com.apple.developer.networking.multicast</code> entitlement. You request it from Apple with a stated discovery address and port, and approval takes time — plan for it early or design the first release without SSDP.</li>
+      </ul>
+    </div>
+  </article>
+
+  <article class="chan" data-tier="good">
+    <div class="chanhead">
+      <span class="cid">NET-2</span>
+      <h3>Active subnet probe</h3>
+      <span class="chip chip-warn">Consent-gated</span>
+    </div>
+    <div class="block">
+      <p>Read your own IPv4 address and netmask from <code>getifaddrs</code> on <code>en0</code>, enumerate the /24, and run a bounded TCP connect sweep with <code>NWConnection</code> — roughly 32 concurrent, ~300 ms timeout, against a camera-typical port set.</p>
+      <pre><code><span class="c">// ports that carry most consumer camera stacks</span>
+80, 443, 554, 8000, 8080, 8443, 8554, 8899, 34567, 37777
+
+<span class="c">// then fingerprint what answered</span>
+RTSP  → OPTIONS rtsp://host:554/  → Server: banner
+HTTP  → GET /                     → Server:, WWW-Authenticate realm,
+                                     &lt;title&gt;, favicon hash
+ONVIF → POST /onvif/device_service → GetDeviceInformation SOAP</code></pre>
+    </div>
+    <div class="block">
+      <h4>iOS walls worth naming out loud</h4>
+      <ul>
+        <li><strong>No ARP table, so no MAC addresses, so no OUI vendor lookup.</strong> This is the single biggest capability gap versus the same tool on Android or a laptop, and it removes the most reliable cheap identifier in the business.</li>
+        <li><strong>No raw sockets, no promiscuous mode.</strong> You cannot watch traffic patterns — the "constant upstream bitrate that looks like video" heuristic is off the table.</li>
+        <li><strong>No Wi-Fi AP scanning.</strong> <code>NEHotspotHelper</code> is a restricted entitlement for hotspot providers, and <code>CNCopyCurrentNetworkInfo</code> only tells you the network you already joined. A camera on its own hidden SSID is invisible.</li>
+        <li><strong>Client isolation.</strong> Most hotel and guest networks isolate stations from each other, so this channel returns nothing even when a camera is sitting on the same AP.</li>
+      </ul>
+    </div>
+    <div class="note">
+      <b>Ethics gate</b>
+      Active probing touches other people's equipment. Put it behind an explicit affirmation that the user is permitted to scan this network, keep it to connect-and-read-banner, rate-limit it, and never attempt authentication or default-credential checks — those would be genuinely diagnostic and would also cross into unauthorised access. And when isolation blocks the scan, report "network scan was blind here," never "no cameras found."
+    </div>
+  </article>
+
+  <article class="chan" data-tier="good">
+    <div class="chanhead">
+      <span class="cid">NET-3</span>
+      <h3>Baseline diff</h3>
+      <span class="chip chip-ok">Best home feature</span>
+    </div>
+    <div class="block">
+      <p>Snapshot the network once when the user believes it's clean, then compare on every later scan and surface only what's new. This converts a noisy one-shot classifier into a change detector with a very low false-positive rate — the strongest thing you can offer for the residential case, and it needs no new permissions.</p>
+    </div>
+  </article>
+</section>
+
+<section id="field">
+  <div class="sechead">
+    <div class="secnum">05</div>
+    <h2>Radio and field channels</h2>
+  </div>
+
+  <article class="chan" data-tier="weak">
+    <div class="chanhead">
+      <span class="cid">RF-1</span>
+      <h3>BLE advertisement proximity</h3>
+    </div>
+    <div class="block">
+      <p><code>CBCentralManager</code> scanning without a service filter, foreground only. Many cameras expose a BLE configuration service for onboarding, and some keep advertising afterwards. You match on advertised local name, service UUIDs, and the manufacturer-data company identifier — iOS hands you a rotating peripheral UUID, never a MAC, so vendor lookup by OUI is out here too.</p>
+      <p>RSSI gives a hot/cold proximity meter once you have a candidate, but it needs heavy smoothing and honest framing: multipath makes raw RSSI jump several metres' worth between samples. The same scan catches stalking trackers, which is a reasonable adjacent feature.</p>
+    </div>
+  </article>
+
+  <article class="chan" data-tier="weak">
+    <div class="chanhead">
+      <span class="cid">MAG-1</span>
+      <h3>Magnetic anomaly</h3>
+      <span class="chip chip-stop">Localisation aid only</span>
+    </div>
+    <div class="block">
+      <p><code>CMMagnetometer</code> at 50–100 Hz, baseline-subtracted, showing deviation from the local field. It genuinely responds to the ferrous mass and speaker magnets inside a camera — and equally to wall studs, screws, junction boxes, pipes, and door hardware.</p>
+      <p>Almost every "hidden camera detector" on the App Store is essentially this one channel with a dramatic UI. Labelling it accurately — <em>this finds metal, and a camera is one kind of metal</em> — and demoting it to a last-inches localisation aid after another channel has flagged an area is a real differentiator, not a limitation.</p>
+    </div>
+  </article>
+</section>
+
+<section id="fusion">
+  <div class="sechead">
+    <div class="secnum">06</div>
+    <h2>Fusion and confidence</h2>
+  </div>
+  <div class="prose">
+    <p>Do not OR the channels together. A detector that fires when any one signal trips is a detector that fires constantly, and users learn to ignore it within one sweep.</p>
+    <p>Model each finding as a <strong>candidate</strong> — either a point in space, anchored with ARKit so the user can walk back to it, or a network entity with an address and a fingerprint. Evidence from any channel attaches to a candidate. Confidence comes from corroboration across channels weighted by that channel's reliability, and a single weak channel can never reach the top tier on its own.</p>
+  </div>
+  <div class="scroller">
+    <table>
+      <thead><tr><th>Verdict</th><th>Requires</th><th>What the UI says</th></tr></thead>
+      <tbody>
+        <tr><td><span class="chip chip-stop">Confirmed</span></td><td>The user has visually identified a lens at the candidate</td><td>Preserve and report guidance</td></tr>
+        <tr><td><span class="chip chip-warn">Needs a look</span></td><td>Persistent glint with high angular span, or an unexplained camera-fingerprinted host, or either one plus depth anomaly</td><td>"Go look at this spot" with an AR arrow</td></tr>
+        <tr><td><span class="chip chip-ok">Cleared</span></td><td>Evidence explained — it's the user's own device, or they looked and found a smoke detector with no lens</td><td>Remembered, so it doesn't re-flag next sweep</td></tr>
+        <tr><td><span class="chip">Not checked</span></td><td>A channel was unavailable: isolation, too much ambient light, permission denied</td><td>Stated explicitly in the report</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="note">
+    <b>The honesty feature</b>
+    That fourth row is the one that makes the product trustworthy. Every sweep report should end with what was <em>not</em> checked and why — "network scan blind, client isolation active," "IR check skipped, room too bright," "back wall never swept." A detector that can articulate its own blind spots is worth more than one that can't, and it's the difference between a tool and a placebo.
+  </div>
+</section>
+
+<section id="sweep">
+  <div class="sechead">
+    <div class="secnum">07</div>
+    <h2>The sweep</h2>
+  </div>
+  <div class="prose">
+    <p>The interaction is a guided procedure, not a gauge with a needle. The user's motion is part of the sensor — angular persistence only exists if they actually move — so the app has to teach and then verify the sweep.</p>
+  </div>
+  <ol class="steps">
+    <li><span class="n">01</span><div class="b"><h3>Prepare the room</h3><p>Lights off, curtains drawn, screens dark. The difference image is cleaner and the IR check only works in the dark. Detect ambient level from the camera and refuse to start a sweep in a bright room rather than producing a worthless clear.</p></div></li>
+    <li><span class="n">02</span><div class="b"><h3>Self-test on a known lens</h3><p>Point at a second phone's camera, or the user's own laptop webcam, until the app detects it. This proves the pipeline works on this device in this lighting, and teaches the slow sweep motion in the one situation where the ground truth is certain. It's also the strongest trust-building moment the app has.</p></div></li>
+    <li><span class="n">03</span><div class="b"><h3>Sweep with coverage tracking</h3><p>ARKit runs throughout. Candidates get world anchors and appear as pins in place. Just as importantly, the app paints a coverage map of which surfaces have actually been swept from a usable distance and angle — "the wall behind you is unchecked" is more useful than another confidence percentage.</p></div></li>
+    <li><span class="n">04</span><div class="b"><h3>Triage</h3><p>Each candidate gets a cropped thumbnail from the frame where it was strongest, its distance, evidence chips naming the channels that fired, and a "walk me back" AR arrow. The user clears or confirms each one. Human judgement is a designed-in stage, not a fallback.</p></div></li>
+    <li><span class="n">05</span><div class="b"><h3>Report</h3><p>A local, exportable record: room, timestamp, candidates with thumbnails, network findings, and the coverage gaps. Useful to hand to a hotel manager or to police, and it never leaves the phone unless the user exports it.</p></div></li>
+    <li><span class="n">06</span><div class="b"><h3>If they find one</h3><p>Don't unplug it, don't take it apart — that destroys evidence and may destroy footage that matters. Photograph it in place, note the position, cover the lens if needed, and contact the police or the property operator. A short checklist, not legal advice, and clearly marked as such.</p></div></li>
+  </ol>
+  <div class="note">
+    <b>Anti-patterns to design out</b>
+    No red "THREAT DETECTED" on a magnetometer wobble. No paywall between the user and the results of a sweep they already ran. No claim of complete coverage. This category is full of apps that monetise fear, and the whole competitive advantage of a careful build is being visibly not that.
+  </div>
+</section>
+
+<section id="arch">
+  <div class="sechead">
+    <div class="secnum">08</div>
+    <h2>Architecture and privacy</h2>
+  </div>
+  <div class="prose">
+    <p>Swift and SwiftUI, with the signal work split so each channel can be validated in isolation against recorded ground truth.</p>
+  </div>
+  <div class="scroller">
+    <table>
+      <thead><tr><th>Module</th><th>Frameworks</th><th>Responsibility</th></tr></thead>
+      <tbody>
+        <tr><td class="id">SweepKit</td><td>AVFoundation, Metal</td><td>Capture, torch strobe, difference image, blob extraction</td></tr>
+        <tr><td class="id">SpatialKit</td><td>ARKit, RealityKit</td><td>Pose tracking, world anchors, depth, coverage map</td></tr>
+        <tr><td class="id">NetKit</td><td>Network.framework</td><td>Bonjour browse, bounded probe, fingerprint matching</td></tr>
+        <tr><td class="id">RFKit</td><td>CoreBluetooth</td><td>BLE scan, name and company-ID matching, RSSI smoothing</td></tr>
+        <tr><td class="id">FieldKit</td><td>CoreMotion</td><td>Magnetometer baseline and deviation</td></tr>
+        <tr><td class="id">Fusion</td><td>—</td><td>Candidate graph, evidence weighting, verdicts, coverage gaps</td></tr>
+        <tr><td class="id">Report</td><td>SwiftData, PDFKit</td><td>Local storage, baseline diffs, export</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="block">
+    <h4>Two things that will bite you</h4>
+    <ul>
+      <li><strong>Thermals.</strong> Torch at full brightness, plus capture, plus ARKit, plus Metal compute, plus the Neural Engine, will heat an iPhone fast. Budget a sweep at three to five minutes, watch <code>ProcessInfo.thermalState</code>, and degrade gracefully — drop resolution, then frame rate, then pause with an explanation — rather than letting iOS throttle the torch mid-sweep and silently ruin the difference image.</li>
+      <li><strong>Frame classification timing.</strong> Torch state, exposure settings, and frame delivery are three independent async pipelines. Tag every buffer with its presentation timestamp and derive the torch state from measured luminance, not from what you last commanded.</li>
+    </ul>
+  </div>
+  <div class="block">
+    <h4>Privacy architecture</h4>
+    <ul>
+      <li>No frame, thumbnail, or scan result leaves the device. Ever, including for crash reports and analytics.</li>
+      <li>The fingerprint database ships in the bundle and updates as a signed blob, so a sweep makes zero network calls of its own. A hidden-camera app that phones home during a scan has an obvious problem.</li>
+      <li>App Store privacy label reads Data Not Collected, and it's true.</li>
+      <li>Expect App Review scrutiny on local-network scanning. Be ready to justify the multicast entitlement with a specific address and port, and keep every probe strictly read-only.</li>
+    </ul>
+  </div>
+</section>
+
+<section id="never">
+  <div class="sechead">
+    <div class="secnum">09</div>
+    <h2>What it will never find</h2>
+  </div>
+  <div class="prose">
+    <p>Stated plainly, in the app, before the first sweep. The category's credibility problem comes from apps that imply completeness.</p>
+  </div>
+  <ul class="never">
+    <li><b>940 nm night-vision emitters</b><span>Effectively invisible through the iPhone's IR-cut filter. The IR channel is blind to them entirely.</span></li>
+    <li><b>Pinhole optics behind dark plastic</b><span>A sub-millimetre aperture recessed in a matte black baffle returns very little light. The glint is there in principle and below noise in practice.</span></li>
+    <li><b>Cameras behind one-way glass or a mirror</b><span>The surface's own return swamps the lens return. This is a known defeat for every optical method, phone or professional.</span></li>
+    <li><b>Anything on an isolated or separate network</b><span>Hotel VLANs, a camera's own hidden AP, a neighbour's network. iOS can't scan for access points, so there's no recovery here.</span></li>
+    <li><b>Adversarially coated or baffled lenses</b><span>Anti-reflective coatings and deliberate baffling cut the retroreflected return substantially. Someone who anticipates being swept can defeat this.</span></li>
+    <li><b>A lens you never pointed at</b><span>Coverage is the real bound on any sweep. The coverage map exists precisely so this failure is visible instead of silent.</span></li>
+  </ul>
+  <div class="note">
+    <b>The honest pitch</b>
+    Not "finds every camera." The published research baseline is that people searching a room with their eyes find fewer than half the cameras present; the LAPD ToF system roughly doubled that. "Materially better than looking" is a claim you can defend with your own measured numbers — and it's the claim that survives a journalist testing the app.
+  </div>
+</section>
+
+<section id="order">
+  <div class="sechead">
+    <div class="secnum">10</div>
+    <h2>Build order</h2>
+  </div>
+  <div class="prose">
+    <p>This one genuinely is a sequence: each stage depends on the previous stage's numbers being real.</p>
+  </div>
+  <ol class="steps">
+    <li><span class="n">01</span><div class="b"><h3>Bench rig and ground truth, before any UI</h3><p>Five to ten real cameras of different types against twenty decoy reflectors — screws, glass, chrome, safety tape, a pet's eye — measured at 0.5, 1, 2 and 4 m, in dark and lit conditions. Record raw capture sessions so the pipeline can be re-scored offline as it changes.</p></div></li>
+    <li><span class="n">02</span><div class="b"><h3>OPT-1 on a tripod, scored as an ROC curve</h3><p>Strobe differencing, blob features, angular persistence. Report detection rate at a fixed false-alarm rate per distance and lighting condition. If the curve isn't good enough here, no amount of UI saves the product — and this is the honest stopping point if it isn't.</p></div></li>
+    <li><span class="n">03</span><div class="b"><h3>ARKit anchoring and the coverage map</h3><p>Turns a stream of frame-local blobs into stable candidates a person can walk back to, and turns "I swept the room" into a measured quantity.</p></div></li>
+    <li><span class="n">04</span><div class="b"><h3>NetKit: passive first, then active, then fingerprints</h3><p>Bonjour browse with the shipped service-type list, then the bounded probe behind the consent gate, then the banner and ONVIF fingerprint database. Baseline diff falls out of this almost free and is the feature home users will actually keep.</p></div></li>
+    <li><span class="n">05</span><div class="b"><h3>Fusion, verdicts, and the report</h3><p>Including the coverage-gap reporting. Build this before adding more channels, so every later channel plugs into a scoring model that already refuses to overclaim.</p></div></li>
+    <li><span class="n">06</span><div class="b"><h3>BLE and magnetometer as localisation aids</h3><p>Deliberately last, deliberately demoted. They're the easiest to build and the easiest to oversell.</p></div></li>
+    <li><span class="n">07</span><div class="b"><h3>Entitlements and review prep</h3><p>The multicast entitlement request takes weeks, so file it during stage 4, not at submission. Prepare the local-network justification and the read-only-probe argument for App Review at the same time.</p></div></li>
+  </ol>
+</section>
+
+<section id="refs">
+  <div class="sechead">
+    <div class="secnum">—</div>
+    <h2>References</h2>
+  </div>
+  <ul class="refs">
+    <li><a href="https://sunbangjie.github.io/files/LAPD.pdf">LAPD: Hidden Spy Camera Detection using Smartphone Time-of-Flight Sensors</a> — Sami, Tan, Sun, Han. ACM SenSys 2021. Reports an 88.9% detection rate against a 46.0% naked-eye baseline, using Android phones with Sony iToF sensors.</li>
+    <li><a href="https://developer.apple.com/news/?id=0oi77447">How to use multicast networking in your app</a> and the <a href="https://developer.apple.com/forums/thread/663875">Local Network Privacy FAQ</a> — Apple. The multicast entitlement, <code>NSLocalNetworkUsageDescription</code>, and the <code>NSBonjourServices</code> declaration requirement.</li>
+    <li><a href="https://developer.apple.com/documentation/avfoundation/streaming-depth-data-from-the-truedepth-camera">Streaming depth data from the TrueDepth camera</a> and <a href="https://developer.apple.com/forums/thread/120712">Access to IR camera sensor (no depth image)</a> — Apple. Depth and confidence are exposed; the raw IR frame is not.</li>
+    <li><a href="https://counterespionage.com/spy-camera-detectors/">Do Hidden Camera Detectors Work?</a> — Murray Associates. A professional TSCM view of what consumer detectors do and don't achieve, useful as a reality check on claims.</li>
+  </ul>
+</section>
+
+</main>
+
+<footer>
+  Design study · counter-surveillance tooling for iOS<br>
+  Written for people building a detector honestly, not for defeating one.
+</footer>
+
+</div>
+
+<script>
+(function () {
+  var btn = document.getElementById("theme");
+  var root = document.documentElement;
+  var modes = ["auto", "light", "dark"];
+  var labels = { auto: "Auto", light: "Light", dark: "Dark" };
+
+  var current = "auto";
+  try {
+    var saved = localStorage.getItem("hcs-theme");
+    if (saved === "light" || saved === "dark") current = saved;
+  } catch (e) { /* storage blocked — start from Auto */ }
+
+  function apply(mode) {
+    current = mode;
+    if (mode === "auto") root.removeAttribute("data-theme");
+    else root.setAttribute("data-theme", mode);
+    btn.textContent = labels[mode];
+    try {
+      if (mode === "auto") localStorage.removeItem("hcs-theme");
+      else localStorage.setItem("hcs-theme", mode);
+    } catch (e) { /* storage blocked — the theme still applies for this visit */ }
+  }
+
+  apply(current);
+  btn.addEventListener("click", function () {
+    apply(modes[(modes.indexOf(current) + 1) % modes.length]);
+  });
+})();
+</script>
+
+</body>
+</html>
