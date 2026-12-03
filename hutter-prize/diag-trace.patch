@@ -1,0 +1,136 @@
+diff --git a/src/coder/encoder.cpp b/src/coder/encoder.cpp
+index c729966..17cbcf8 100644
+--- a/src/coder/encoder.cpp
++++ b/src/coder/encoder.cpp
+@@ -29,13 +29,22 @@ unsigned int Encoder::Discretize(float p) {
+   return 1 + 65534 * p;
+ }
+ 
++int g_diag_j = 0;
++unsigned g_diag_mask = 0;
++
+ void Encoder::Encode(int bit) {
++  g_diag_mask |= 1u << (g_diag_j & 7);
++  // DIAG: one 9-byte record per Encode call: p before the bit head, p after it, final 32-bit p, bit (0xFF = forced)
++  static FILE* diag_bf = fopen("bits.bin", "wb");
++  static unsigned long long diag_n = 0;
+   if (p_->ChrForced()) {
+     p_->Predict();
+     p_->Perceive(bit);
++    { unsigned char r[9] = {0,0,0,0,0,0,0,0,(unsigned char)(0x80 | (bit ? 1 : 0))}; fwrite(r, 1, 9, diag_bf); if ((++diag_n & 0xFFFFF) == 0) fflush(diag_bf); }
+     return;
+   }
+   unsigned int p = Discretize(p_->Predict());
++  const unsigned int diag_p0 = p;
+   int bb_bitl = 0;
+   if (bit_head::Enabled()
+       && !bit_head::AuxOff()
+@@ -46,11 +55,31 @@ void Encoder::Encode(int bit) {
+                           p_->bitl_m1raw_, p_->bitl_override_);
+     bb_bitl = p_->bitl_override_ ? 0 : 1;
+   }
+-  const unsigned int xmid = floor_stage::Mid(x1_, x2_, p_->SemCorrect(floor_.P32(p,
++  const uint32_t diag_p32 = p_->SemCorrect(floor_.P32(p,
+       p_->bitl_override_,
+       p_->AdepthSkipped() ? 1 : 0,
+       bb_bitl, p_->bb_z_, p_->bitl_m1raw_, bit_head::MetaOff() ? 1 : 0,
+-      (31 - __builtin_clz(p_->BbBitCtx() | 1u)) & 7)));
++      (31 - __builtin_clz(p_->BbBitCtx() | 1u)) & 7));
++  {
++    unsigned char r[9];
++    r[0] = diag_p0 & 255; r[1] = (diag_p0 >> 8) & 255; r[2] = p & 255; r[3] = (p >> 8) & 255;
++    r[4] = diag_p32 & 255; r[5] = (diag_p32 >> 8) & 255; r[6] = (diag_p32 >> 16) & 255; r[7] = (diag_p32 >> 24) & 255;
++    r[8] = (unsigned char)(bit ? 1 : 0);
++    fwrite(r, 1, 9, diag_bf); if ((++diag_n & 0xFFFFF) == 0) fflush(diag_bf);
++  }
++  const unsigned int xmid = floor_stage::Mid(x1_, x2_, diag_p32);
++  {
++    // DIAG: -log2 of the coded branch's probability, without libm
++    double q = ((double)diag_p32 + 0.5) / 4294967296.0;
++    if (!bit) q = 1.0 - q;
++    double c = 0;
++    while (q < 1.0) { q *= 2.0; c += 1.0; }      // q in [1,2)
++    while (q >= 2.0) { q *= 0.5; c -= 1.0; }
++    const double z = (q - 1.0) / (q + 1.0), z2 = z * z;
++    double s = 0, t = z;
++    for (int k = 1; k < 40; k += 2) { s += t / k; t *= z2; }
++    cost_ += c - 2.0 * s * 1.4426950408889634;
++  }
+   if (bit) {
+     x2_ = xmid;
+   } else {
+diff --git a/src/coder/encoder.h b/src/coder/encoder.h
+index ce766b8..59db512 100644
+--- a/src/coder/encoder.h
++++ b/src/coder/encoder.h
+@@ -9,6 +9,10 @@
+ #include "../run_mode.h"
+ #include "../floor_stage.h"
+ 
++// DIAG: bit position of the next Encode call (set by the caller) and the positions Encode saw in the current byte
++extern int g_diag_j;
++extern unsigned g_diag_mask;
++
+ class Encoder {
+  public:
+   Encoder(FILE* os, Predictor* p);
+@@ -24,6 +28,7 @@ class Encoder {
+   void EndTraceByte();
+   void Flush();
+   size_t OutputSize() { return total_out_ + out_n_;}
++  double cost_ = 0;   // DIAG: exact coded bits so far
+  private:
+   void WriteByte(unsigned int byte);
+   unsigned int Discretize(float p);
+diff --git a/src/runner.cpp b/src/runner.cpp
+index 4f9ee4a..40f127d 100644
+--- a/src/runner.cpp
++++ b/src/runner.cpp
+@@ -1,3 +1,6 @@
++#ifndef DIAG_LIMIT
++#define DIAG_LIMIT 600000000ULL
++#endif
+ #include "meld.h"
+ #include <string>
+ #include <ctime>
+@@ -492,7 +495,7 @@ ENC_ONLY static void TextStartSepEnc(Encoder& e, unsigned int c, unsigned long l
+     const int bit = (int)((c >> j) & 1u);
+     const int f = metablock::zw::line_buf[ctx & 255u];
+     if (f < 0) {
+-      e.Encode(bit);
++      g_diag_j = j; e.Encode(bit);
+     } else {
+       if (f != bit) {
+         msg_stop(542);
+@@ -611,7 +614,7 @@ void Compress(unsigned long long input_bytes, FILE* is,
+           const int f = run_mode::gram.Forced(ctx);
+           if (f < 0) {
+             run_mode::gram.CountFree(ctx);
+-            e.Encode(bit);
++            g_diag_j = j; e.Encode(bit);
+           } else {
+             run_mode::gram.CountKnown(ctx);
+             if (f != bit) run_mode::gram.Violation(pos, ctx, f, bit);
+@@ -623,10 +626,21 @@ void Compress(unsigned long long input_bytes, FILE* is,
+       } else
+       {
+       for (int j = 7; j >= 0; --j) {
+-        e.Encode((c>>j)&1);
++        g_diag_j = j; e.Encode((c>>j)&1);
+       }
+       }
+       AfterStreamByte(p, c);   // the readers of the stream, mirrored in Decompress()
++      {
++        // DIAG: per-byte coded bits to cost.f32, stop after DIAG_LIMIT bytes
++        static FILE* cf = fopen("cost.f32", "wb");
++        static double last = 0;
++        const float d = (float)(e.cost_ - last);
++        last = e.cost_;
++        fwrite(&d, 4, 1, cf);
++        { static FILE* mf = fopen("mask.bin", "wb"); fputc((int)(g_diag_mask & 255u), mf); g_diag_mask = 0; if ((pos & 0xFFFFULL) == 0xFFFFULL) fflush(mf); }
++        if ((pos & 0xFFFFULL) == 0xFFFFULL) fflush(cf);
++        if (pos + 1 == (unsigned long long)DIAG_LIMIT) { fclose(cf); e.Flush(); exit(0); }
++      }
+       if (--prog_left == 0) {
+         prog_left = percent;
+         double frac = 100.0 * pos / input_bytes;
