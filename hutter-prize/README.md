@@ -83,17 +83,26 @@ after it, and the final 32-bit value). `apmsim2` replays extra stages on the fin
 |---|---|---|---|---|
 | metadata block | 1,120,570 | +179 (worse) | -113 | -62 |
 | census metadata block | 1,394,902 | +2,463 (worse) | -110 | -114 |
+| dictionary article | 121,538 | -9 | -15 | -5 |
+| contributor article | 230,963 | +34 (worse) | +10 (worse) | -4 |
+| census template texts | 2,268 | -2 | -4 | -5 |
 | redirect block | 391,997 | +240 (worse) | +51 (worse) | -2 |
 | articles, first 1,769,465 B | 203,613 | +47 (worse) | +26 (worse) | -2 |
 
 Bytes relative to the entry; negative is a saving. The hindsight column is fitted on the same data
 it is scored on, so it is an upper bound. The final probabilities are calibrated; there is nothing
-to gain from another calibration stage.
+to gain from another calibration stage. The largest saving in any zone is 113 B, about 0.01 % of
+that zone.
 
-The grammar of the stream fixes some bits, which the coder skips. `gmask` replays that grammar
-(it includes `run_mode.h` from the entry's source) to line the per-bit log up with the stream; the
-alignment is exact (no coded bit disagrees with the stream, and every byte's cost matches the
-per-byte trace).
+The grammar of the stream fixes some bits, which the coder skips, and so do the text-start slots
+of the dictionary article, the contributor article and the census texts. The per-bit log was lined
+up with the stream in two independent ways, and they agree:
+
+* `gmask` replays the grammar (it includes `run_mode.h` from the entry's source).
+* The patched compressor writes `mask.bin`, the bit positions that actually went through the coder.
+
+Over the 5,427,905 stream bytes both cover, the two masks are identical. In every zone no coded bit
+disagrees with the stream and every byte's cost matches the per-byte trace.
 
 ## Limits of this study
 
